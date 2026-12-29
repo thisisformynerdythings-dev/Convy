@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Convoy Live</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
 <style>
 :root{--bg:#f6f7f9;--card:#fff;--tx:#1b1f24;--mu:#6a7380;--bd:#dde1e7;--ac:#1a73e8}
 @media (prefers-color-scheme:dark){:root{--bg:#14171b;--card:#1e2328;--tx:#eceff3;--mu:#9aa3af;--bd:#313840;--ac:#6ea8fe}}
@@ -18,7 +19,10 @@ button,a.btn{padding:10px 14px;border:0;border-radius:10px;background:var(--ac);
 .sec{background:transparent!important;color:var(--ac)!important;border:1px solid var(--bd)!important}
 label{font-size:12px;color:var(--mu);display:block;margin-top:10px}
 #status{font-size:13px;color:var(--mu);margin-top:8px}
-svg{width:100%;height:auto;display:block;background:var(--bg);border-radius:10px}
+#map{height:380px;border-radius:10px;z-index:0}
+.pin{width:16px;height:16px;border-radius:50%;border:3px solid #fff;box-shadow:0 0 4px rgba(0,0,0,.5)}
+.dpin{width:18px;height:18px;background:#d93025;border:3px solid #fff;border-radius:50% 50% 50% 0;transform:rotate(-45deg);box-shadow:0 0 4px rgba(0,0,0,.5)}
+.tag{position:absolute;left:20px;top:-2px;white-space:nowrap;background:rgba(255,255,255,.92);color:#1b1f24;padding:1px 6px;border-radius:6px;font-size:12px;font-weight:600;box-shadow:0 0 3px rgba(0,0,0,.3)}
 .car{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--bd)}
 .car:first-child{border-top:0}
 .dot{width:14px;height:14px;border-radius:50%;flex:none}
@@ -38,11 +42,13 @@ svg{width:100%;height:auto;display:block;background:var(--bg);border-radius:10px
 <label for="dest">Destination: paste coordinates or a Google Maps link that shows them</label>
 <div class="row"><input id="dest" placeholder="-37.8180, 144.9690"><button id="setd" class="sec">Set</button><button id="here" class="sec">Use my spot</button></div>
 </div>
-<div class="card"><svg id="map" viewBox="0 0 360 300"></svg>
-<div class="in" style="margin-top:6px">North is up. Relative view; use Navigate for turn-by-turn.</div></div>
+<div class="card"><div id="map"></div>
+<div class="row"><button id="fit" class="sec sm">Fit all cars</button></div>
+<div class="in" style="margin-top:6px">Press and hold on the map to set the destination.</div></div>
 <div class="card" id="list"></div>
 <div class="card" id="navwrap" hidden><a id="nav" class="btn" target="_blank" rel="noopener">Navigate to destination in Google Maps</a></div>
 </main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
 <script>
 (function(){
 var $=function(i){return document.getElementById(i)};
@@ -100,27 +106,31 @@ function listen(){
   render()};
 }
 
-var NS='http://www.w3.org/2000/svg';
-function el(n,a,t){var e=document.createElementNS(NS,n);for(var k in a)e.setAttribute(k,a[k]);if(t!==undefined)e.textContent=t;return e}
+var map=L.map('map').setView([-37.81,144.96],11);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
+var marks={},dmark=null,follow=true;
+var mc=map.getContainer();
+mc.addEventListener('pointerdown',function(){follow=false});
+mc.addEventListener('wheel',function(){follow=false},{passive:true});
+map.on('contextmenu',function(e){setDest({la:e.latlng.lat,lo:e.latlng.lng})});
+function mk(color,label){var w=document.createElement('div');w.style.position='relative';
+ var d=document.createElement('div');d.className='pin';d.style.background=color;
+ var t=document.createElement('div');t.className='tag';t.textContent=label;w.appendChild(d);w.appendChild(t);
+ return L.divIcon({className:'',html:w,iconSize:[16,16],iconAnchor:[8,8]})}
+function mkd(){var w=document.createElement('div');w.style.position='relative';
+ var d=document.createElement('div');d.className='dpin';var t=document.createElement('div');t.className='tag';t.textContent='Destination';
+ w.appendChild(d);w.appendChild(t);return L.divIcon({className:'',html:w,iconSize:[18,18],iconAnchor:[9,18]})}
+function fit(){var pts=Object.keys(cars).map(function(k){return[cars[k].la,cars[k].lo]}).concat(dest?[[dest.la,dest.lo]]:[]);
+ if(!pts.length)return;if(pts.length===1)map.setView(pts[0],15);else map.fitBounds(pts,{padding:[40,40],maxZoom:16})}
+$('fit').onclick=function(){follow=true;fit()};
 function render(){
  var cs=Object.keys(cars).map(function(k){return cars[k]}).filter(function(c){return Date.now()-c.t<15*60000}).sort(function(a,b){return a.id<b.id?-1:1});
- var svg=$('map');while(svg.firstChild)svg.removeChild(svg.firstChild);
- svg.appendChild(el('circle',{cx:180,cy:150,r:60,fill:'none',stroke:'var(--bd)','stroke-dasharray':'3 4'}));
- svg.appendChild(el('circle',{cx:180,cy:150,r:120,fill:'none',stroke:'var(--bd)','stroke-dasharray':'3 4'}));
- svg.appendChild(el('text',{x:180,y:18,'text-anchor':'middle',fill:'var(--mu)','font-size':12},'N'));
- var pts=cs.concat(dest?[dest]:[]);
- if(pts.length){
-  var la0=pts.reduce(function(s,p){return s+p.la},0)/pts.length,lo0=pts.reduce(function(s,p){return s+p.lo},0)/pts.length,k=Math.cos(la0*Math.PI/180);
-  var xy=pts.map(function(p){return{x:(p.lo-lo0)*k,y:-(p.la-la0)}});
-  var ext=Math.max(0.0015,Math.max.apply(null,xy.map(function(p){return Math.max(Math.abs(p.x),Math.abs(p.y))})));
-  var sc=115/ext;
-  if(dest){var q=xy[xy.length-1],x=180+q.x*sc,y=150+q.y*sc;
-   svg.appendChild(el('path',{d:'M'+x+' '+(y-14)+'l10 10-10 18-10-18z',fill:'#d93025'}));
-   svg.appendChild(el('text',{x:x,y:y-18,'text-anchor':'middle',fill:'var(--tx)','font-size':12,'font-weight':600},'Destination'))}
-  cs.forEach(function(c,i){var x=180+xy[i].x*sc,y=150+xy[i].y*sc;
-   svg.appendChild(el('circle',{cx:x,cy:y,r:9,fill:cols[i%5],stroke:'var(--card)','stroke-width':3}));
-   svg.appendChild(el('text',{x:x,y:y+24,'text-anchor':'middle',fill:'var(--tx)','font-size':12},c.n+(c.id===id?' (you)':'')))})
- }else svg.appendChild(el('text',{x:180,y:155,'text-anchor':'middle',fill:'var(--mu)','font-size':14},'Waiting for locations…'));
+ var seen={};
+ cs.forEach(function(c,i){seen[c.id]=1;var ic=mk(cols[i%5],c.n+(c.id===id?' (you)':''));
+  if(marks[c.id])marks[c.id].setLatLng([c.la,c.lo]).setIcon(ic);else marks[c.id]=L.marker([c.la,c.lo],{icon:ic}).addTo(map)});
+ Object.keys(marks).forEach(function(k){if(!seen[k]){map.removeLayer(marks[k]);delete marks[k]}});
+ if(dest){if(dmark)dmark.setLatLng([dest.la,dest.lo]);else dmark=L.marker([dest.la,dest.lo],{icon:mkd()}).addTo(map)}
+ if(follow)fit();
  var L=$('list');L.textContent='';
  if(!cs.length){var e=document.createElement('div');e.className='in';e.textContent='No one is sharing yet.';L.appendChild(e)}
  cs.forEach(function(c,i){
